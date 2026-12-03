@@ -258,30 +258,35 @@ function speak(text,onend){
 function stopAudio(){try{speechSynthesis.cancel();}catch(e){}if(Q){Q.tok=(Q.tok||0)+1;if(Q.recog){try{Q.recog.abort();}catch(e){}Q.recog=null;}}}
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 function listen(onres,onerr){
+  try{speechSynthesis.cancel();}catch(e){}
   const r=new SR();r.lang='nl-NL';r.interimResults=false;r.maxAlternatives=3;
-  let got=false;
-  r.onresult=e=>{got=true;onres([...e.results[0]].map(a=>a.transcript));};
-  r.onerror=e=>{onerr&&onerr(e.error);};
-  r.onend=()=>{if(Q&&Q.recog===r){Q.recog=null;Q.listening=false;if(!got&&!Q.err)Q.err='noheard';render();}};
+  let got=false,fin=false;
+  const finish=()=>{if(fin)return;fin=true;if(Q&&Q.recog===r){Q.recog=null;Q.listening=false;}};
+  r.onresult=e=>{if(!(Q&&Q.recog===r))return;got=true;finish();try{r.stop();}catch(x){}onres([...e.results[0]].map(a=>a.transcript));};
+  r.onerror=e=>{const mine=Q&&Q.recog===r;finish();if(mine&&onerr)onerr(e.error);};
+  r.onend=()=>{const mine=Q&&Q.recog===r;finish();if(mine&&!got&&!Q.err)Q.err='noheard';render();};
   Q.recog=r;Q.listening=true;Q.err=null;
   try{r.start();}catch(e){Q.listening=false;Q.recog=null;}
 }
 function bestDiff(alts,target){let best=null;for(const a of alts){const d=diffWords(target,a);d.said=a;if(!best||d.ratio>best.ratio||(d.ratio===best.ratio&&d.extra<best.extra))best=d;}return best;}
 const MIC_ERR={'not-allowed':'Mikrofon izni verilmedi. Safari ayarlarından siteye mikrofon izni ver.','service-not-allowed':'Bu ortamda konuşma tanıma kapalı.','network':'Konuşma tanıma için internet gerekiyor.','noheard':'Ses duyulmadı, tekrar dene.','no-speech':'Ses duyulmadı, tekrar dene.','audio-capture':'Mikrofon bulunamadı.'};
 
-let rec=null,myUrl=null;
-async function startRec(){
+let rec=null;
+async function startRec(cid){
+  const myQ=Q;
   try{
     const stream=await navigator.mediaDevices.getUserMedia({audio:true});
     const mt=['audio/mp4','audio/webm;codecs=opus','audio/webm'].find(t=>window.MediaRecorder&&MediaRecorder.isTypeSupported(t))||'';
-    const chunks=[];rec=new MediaRecorder(stream,mt?{mimeType:mt}:{});
-    rec.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data);};
-    rec.onstop=()=>{stream.getTracks().forEach(t=>t.stop());const b=new Blob(chunks,{type:rec.mimeType||mt||'audio/mp4'});if(myUrl)URL.revokeObjectURL(myUrl);myUrl=URL.createObjectURL(b);if(Q)Q.recording=false;render();};
-    rec.start();Q.recording=true;render();
-  }catch(e){Q.recording=false;toast('Mikrofon açılamadı: izin ver ya da tarayıcıyı kontrol et');render();}
+    const chunks=[];const r=new MediaRecorder(stream,mt?{mimeType:mt}:{});rec=r;
+    r.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data);};
+    r.onstop=()=>{stream.getTracks().forEach(t=>t.stop());const b=new Blob(chunks,{type:r.mimeType||mt||'audio/mp4'});
+      myQ.recs=myQ.recs||{};if(myQ.recs[cid])URL.revokeObjectURL(myQ.recs[cid]);myQ.recs[cid]=URL.createObjectURL(b);myQ.recording=false;if(Q===myQ)render();};
+    r.start();myQ.recording=true;render();
+  }catch(e){myQ.recording=false;toast('Mikrofon açılamadı: izin ver ya da tarayıcıyı kontrol et');render();}
 }
 function stopRec(){try{rec&&rec.state!=='inactive'&&rec.stop();}catch(e){}}
-function playMine(onend){if(!myUrl){toast('Önce kayıt yap');return;}const a=new Audio(myUrl);a.onended=()=>onend&&onend();a.play().catch(()=>toast('Ses çalınamadı'));}
+function freeRecs(q){if(q&&q.recs){Object.values(q.recs).forEach(u=>{try{URL.revokeObjectURL(u);}catch(e){}});q.recs={};}}
+function playMine(cid,onend){const u=Q&&Q.recs&&Q.recs[cid];if(!u){toast('Bu cümle için henüz kayıt yok');return;}const a=new Audio(u);a.onended=()=>onend&&onend();a.play().catch(()=>toast('Ses çalınamadı'));}
 
 /* ===== Çeviri (internet gerekir) ===== */
 function decodeEnt(s){const t=document.createElement('textarea');t.innerHTML=s;return t.value;}
@@ -425,14 +430,17 @@ function startStudy(mode){
   if(mode==='game'&&cards.length<4){toast('Oyun için en az 4 kart gerekli');return;}
   if(!cards.length){toast('Bu seçimde çalışılacak cümle yok');return;}
   if(S.shuffle)shuffle(cards);
+  if(Q&&Q.recording)stopRec();freeRecs(Q);
   Q={mode,cards,i:0,tok:0,ok:{},first:{},val:'',checked:false,reps:0,rep:2,auto:false};
   if(mode==='game')Q.qs=buildGame(cards),Q.gi=0,Q.score=0,Q.ans=null;
   V={name:'study',tid:V.tid,filter:V.filter,mode};render();
 }
-function next(){stopAudio();Q.i++;Q.val='';Q.checked=false;Q.hint=false;Q.reps=0;Q.revealed=false;Q.d=null;Q.err=null;Q.shown=false;Q.dd=null;render();window.scrollTo(0,0);}
+function resetCard(){Q.val='';Q.checked=false;Q.hint=false;Q.reps=0;Q.revealed=false;Q.d=null;Q.err=null;Q.shown=false;Q.dd=null;Q.listening=false;Q.recog=null;}
+function next(){if(Q.recording)stopRec();stopAudio();Q.i++;resetCard();render();window.scrollTo(0,0);}
+function prev(){if(Q.recording)stopRec();stopAudio();Q.i=Math.max(0,Q.i-1);resetCard();render();window.scrollTo(0,0);}
 function endHtml(extra){
   const n=Q.cards.length;
-  return `<div class="card"><b>Tamamlandı</b><p class="sub">${extra||''}</p></div><div class="row"><button class="btn primary" data-act="backtopic">Konuya dön</button><button class="btn" data-act="again">Baştan çalış</button></div>`;
+  return `<div class="card"><b>Tamamlandı</b><p class="sub">${extra||''}</p></div><div class="row"><button class="btn primary" data-act="backtopic">Konuya dön</button><button class="btn" data-act="prev">Son cümleye dön</button><button class="btn" data-act="again">Baştan çalış</button></div>`;
 }
 function studyHead(c){
   return `<div class="prog"><span>${Q.i+1} / ${Q.cards.length}</span><span>${c.kind?esc(c.kind):''}</span></div>`;
@@ -455,11 +463,11 @@ function wWrite(c){
   if(!Q.checked){
     h+=`<textarea id="ans" rows="2" placeholder="Hollandacası" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false">${esc(Q.val||'')}</textarea>`;
     if(Q.hint)h+=`<p class="hint">${esc(hintOf(c.nl))}</p>`;
-    h+=`<div class="row"><button class="btn primary" data-act="w-check">Kontrol et</button><button class="btn" data-act="w-hint">İpucu</button></div><button class="btn ghost" data-act="w-skip">Cevabı göster</button>`;
+    h+=`<div class="row"><button class="btn primary" data-act="w-check">Kontrol et</button><button class="btn" data-act="w-hint">İpucu</button></div><button class="btn ghost" data-act="w-skip">Cevabı göster</button><div class="row"><button class="btn" data-act="prev" ${Q.i===0?'disabled':''}>Önceki</button><button class="btn" data-act="next">Atla</button></div>`;
   }else{
     const d=Q.d;
     h+=`<div class="result ${d.exact?'ok':'no'}"><b>${d.exact?'Doğru':'Neredeyse'}</b><p style="margin:8px 0">${diffHtml(d)}</p>${d.exact?'':`<p class="sub">Doğrusu: <b>${esc(c.nl)}</b></p>`}</div>`;
-    h+=`<div class="row"><button class="btn" data-act="say" data-t="${esc(c.nl)}">Dinle</button>${d.exact?'':'<button class="btn" data-act="w-retry">Tekrar dene</button>'}<button class="btn primary" data-act="next">Sonraki</button></div>`+flagsHtml(c.item);
+    h+=`<div class="row"><button class="btn" data-act="prev" ${Q.i===0?'disabled':''}>Önceki</button><button class="btn" data-act="say" data-t="${esc(c.nl)}">Dinle</button>${d.exact?'':'<button class="btn" data-act="w-retry">Tekrar dene</button>'}<button class="btn primary" data-act="next">Sonraki</button></div>`+flagsHtml(c.item);
   }
   return h;
 }
@@ -488,11 +496,11 @@ function wSpeak(c){
   let h=studyHead(c)+`<div class="prompt"><p class="big">${esc(c.tr)}</p>${hide?`<p class="masked">••• •••• ••• — Hollandacasını görmeden söyle</p><button class="btn small" data-act="reveal">Göster</button>`:`<p class="sub"><b>${esc(c.nl)}</b></p>`}</div>`;
   h+=`<div class="dots">${Array.from({length:need},(_,k)=>`<i class="${k<Q.reps?'on':''}"></i>`).join('')}<span class="sub" style="margin:0 0 0 6px">${Math.min(Q.reps,need)} / ${need} tekrar</span></div>`;
   if(Q.reps>=need){
-    h+=`<div class="result ok"><b>5 tekrar tamam.</b> Cümleyi öğrendin mi?</div><div class="row"><button class="btn good" data-act="s-learned">Öğrenildi, sonraki</button><button class="btn" data-act="next">Sonraki (işaretleme)</button></div>`;
+    h+=`<div class="result ok"><b>5 tekrar tamam.</b> Cümleyi öğrendin mi?</div><div class="row"><button class="btn good" data-act="s-learned">Öğrenildi, sonraki</button><button class="btn" data-act="next">Sonraki (işaretleme)</button><button class="btn" data-act="prev" ${Q.i===0?'disabled':''}>Önceki</button></div>`;
   }else{
     h+=micBlock(c.nl);
     if(Q.d)h+=`<div class="result ${passes(Q.d)?'ok':'no'}"><b>${passes(Q.d)?'Sayıldı':'Tekrar dene'}</b><p style="margin:8px 0">${diffHtml(Q.d)}</p><p class="sub">Duyduğum: ${esc(Q.d.said)}</p></div>`;
-    h+=`<div class="row"><button class="btn" data-act="say" data-t="${esc(c.nl)}">Modeli dinle</button><button class="btn" data-act="s-manual">Söyledim ✓</button></div><button class="btn ghost" data-act="next">Bu cümleyi geç</button>`;
+    h+=`<div class="row"><button class="btn" data-act="say" data-t="${esc(c.nl)}">Modeli dinle</button><button class="btn" data-act="s-manual">Söyledim ✓</button></div><div class="row"><button class="btn" data-act="prev" ${Q.i===0?'disabled':''}>Önceki</button><button class="btn" data-act="next">Bu cümleyi geç</button></div>`;
   }
   return h+flagsHtml(c.item);
 }
@@ -502,13 +510,14 @@ function wQa(c){
   h+=micBlock(c.anl);
   if(Q.d)h+=`<div class="result ${passes(Q.d)?'ok':'no'}"><b>${passes(Q.d)?'Doğru':'Tam olmadı'}</b><p style="margin:8px 0">${diffHtml(Q.d)}</p><p class="sub">Duyduğum: ${esc(Q.d.said)}</p></div>`;
   if(Q.dd)h+=`<div class="result no"><p class="sub">Cevap</p><p style="margin:4px 0"><b>${esc(c.anl)}</b></p><p class="sub">${esc(c.atr||'')}</p><button class="btn small" data-act="say" data-t="${esc(c.anl)}">Cevabı dinle</button></div>`;
-  h+=`<div class="row"><button class="btn" data-act="qa-ans">Cevabı göster</button><button class="btn primary" data-act="next">Sonraki</button></div>`;
+  h+=`<div class="row"><button class="btn" data-act="prev" ${Q.i===0?'disabled':''}>Önceki</button><button class="btn" data-act="qa-ans">Cevabı göster</button><button class="btn primary" data-act="next">Sonraki</button></div>`;
   return h+flagsHtml(c.item);
 }
 function wRec(c){
+  const has=!!(Q.recs&&Q.recs[c.id]);
   let h=studyHead(c)+`<div class="prompt"><p class="big">${esc(c.nl)}</p><p class="sub">${esc(c.tr||'')}</p></div>`;
-  h+=`<div class="stack"><button class="btn primary" data-act="say" data-t="${esc(c.nl)}">1 · Modeli dinle</button><button class="btn mic ${Q.recording?'live':''}" data-act="rec-toggle">${Q.recording?'Kaydediyorum… bitince dokun':'2 · Kendi sesimi kaydet'}</button><button class="btn" data-act="rec-mine" ${myUrl?'':'disabled'}>3 · Kaydımı dinle</button><button class="btn" data-act="rec-both" ${myUrl?'':'disabled'}>Model, sonra ben (art arda)</button></div>`;
-  h+=`<p class="meta" style="margin-top:10px">Farkı kulağınla yakala: vurgu, uzatılan sesler, kelime bağlantıları. Yeni cümleye geçince kaydın silinir.</p><div class="row"><button class="btn" data-act="rec-next">Sonraki</button></div>`;
+  h+=`<div class="stack"><button class="btn primary" data-act="say" data-t="${esc(c.nl)}">1 · Modeli dinle</button><button class="btn mic ${Q.recording?'live':''}" data-act="rec-toggle">${Q.recording?'Kaydediyorum… bitince dokun':'2 · Kendi sesimi kaydet'}</button><button class="btn" data-act="rec-mine" ${has?'':'disabled'}>3 · Kaydımı dinle</button><button class="btn" data-act="rec-both" ${has?'':'disabled'}>Model, sonra ben (art arda)</button></div>`;
+  h+=`<p class="meta" style="margin-top:10px">${has?'Bu cümle için kaydın var.':'Bu cümle için henüz kayıt yok.'} Kayıtlar bu çalışma bitene kadar cümleye özel saklanır, geri dönünce de duruyor.</p><div class="row"><button class="btn" data-act="prev" ${Q.i===0?'disabled':''}>Önceki</button><button class="btn" data-act="next">Sonraki</button></div>`;
   return h+flagsHtml(c.item);
 }
 
@@ -556,7 +565,7 @@ function render(){
   $('#app').innerHTML=`<header class="top">${v.back?'<button class="icon" data-act="back">‹ Geri</button>':''}<h1>${esc(v.title)}</h1></header>${v.html}`;
   if(V.name==='study'&&Q&&Q.mode==='write'&&!Q.checked&&Q.i<Q.cards.length){const t=document.getElementById('ans');if(t&&!('ontouchstart' in window))t.focus();}
 }
-function go(v){stopAudio();Q=null;V=v;render();window.scrollTo(0,0);}
+function go(v){if(Q&&Q.recording)stopRec();stopAudio();freeRecs(Q);Q=null;V=v;render();window.scrollTo(0,0);}
 
 /* ===== Olaylar ===== */
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&e.target&&e.target.id==='ans'){e.preventDefault();act('w-check',e.target);}});
@@ -635,22 +644,22 @@ function act(a,el){
     case 'w-skip':{const c=Q.cards[Q.i];Q.d=diffWords(c.nl,'');Q.first[c.id]=false;Q.checked=true;render();break;}
     case 'w-retry':Q.checked=false;render();break;
     case 'next':next();break;
+    case 'prev':prev();break;
     case 'l-play':{stopAudio();Q.auto=false;const c=Q.cards[Q.i];speak(c.nl);break;}
     case 'l-prev':stopAudio();Q.auto=false;Q.i=Math.max(0,Q.i-1);render();break;
     case 'l-auto':if(Q.auto){Q.auto=false;stopAudio();render();}else{Q.auto=true;render();autoRun();}break;
     case 'reveal':Q.revealed=true;render();break;
     case 'mic':{
-      if(Q.listening){try{Q.recog&&Q.recog.stop();}catch(e){}return;}
-      const c=Q.cards[Q.i];const target=Q.mode==='qa'?c.anl:c.nl;
+      if(Q.listening){const r=Q.recog;if(!r){Q.listening=false;render();return;}try{r.stop();}catch(e){Q.listening=false;Q.recog=null;render();}return;}
+      const c=Q.cards[Q.i];const target=Q.mode==='qa'?c.anl:c.nl;Q.d=null;
       listen(alts=>{const dd=bestDiff(alts,target);Q.d=dd;if(Q.mode==='speak'&&passes(dd))Q.reps++;render();},er=>{Q.err=er;Q.listening=false;render();});render();break;}
     case 's-manual':Q.reps++;Q.d=null;render();break;
     case 's-learned':setLearned(Q.cards[Q.i].item,true);next();break;
     case 'qa-show':Q.shown=!Q.shown;render();break;
     case 'qa-ans':Q.dd=true;render();break;
-    case 'rec-toggle':if(Q.recording)stopRec();else startRec();break;
-    case 'rec-mine':playMine();break;
-    case 'rec-both':{const c=Q.cards[Q.i];speak(c.nl,()=>setTimeout(()=>playMine(),500));break;}
-    case 'rec-next':if(myUrl){URL.revokeObjectURL(myUrl);myUrl=null;}next();break;
+    case 'rec-toggle':if(Q.recording)stopRec();else startRec(Q.cards[Q.i].id);break;
+    case 'rec-mine':playMine(Q.cards[Q.i].id);break;
+    case 'rec-both':{const c=Q.cards[Q.i];speak(c.nl,()=>setTimeout(()=>playMine(c.id),500));break;}
     case 'g-opt':{const q=Q.qs[Q.gi];if(Q.ans!=null)return;Q.ans=parseInt(d.k,10);if(q.opts[Q.ans]===q.answer)Q.score++;render();break;}
     case 'g-next':stopAudio();Q.gi++;Q.ans=null;render();window.scrollTo(0,0);break;
     case 'm-pick':{
