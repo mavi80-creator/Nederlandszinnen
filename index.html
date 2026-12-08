@@ -122,6 +122,11 @@ const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;'
 function shuffle(a){for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
 function norm(s){return String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/ı/g,'i').replace(/[^a-z0-9\s]/g,' ').replace(/\s+/g,' ').trim();}
 
+function splitDash(s){
+  const m=String(s||'').match(/^(.*?)\s+[-–—]\s+(.+)$/);
+  return(m&&m[1].trim()&&m[2].trim())?{nl:m[1].trim(),tr:m[2].trim()}:null;
+}
+function needsDashFix(it){return(!it.tr&&!!splitDash(it.nl))||(it.anl&&!it.atr&&!!splitDash(it.anl));}
 function splitTr(s){
   s=s.trim();
   const m=s.match(/^(.*?)\s*\((.*)\)\s*$/);
@@ -143,16 +148,17 @@ function parseImport(text){
       const body=line.replace(ans,'');
       let a;
       if(body.includes('|')){const p=body.split('|').map(x=>x.trim());a={nl:p[0]||'',tr:p[1]||''};}
-      else a=splitTr(body);
+      else{a=splitTr(body);if(!a.tr){const d=splitDash(body);if(d)a=d;}}
       last.anl=a.nl;last.atr=a.tr;continue;
     }
     const body=line.replace(bullet,'');
     const it={nl:'',tr:'',anl:'',atr:'',subName:curSub};
-    if(body.includes('|')){
-      const p=body.split('|').map(x=>x.trim());
+    const sep=body.includes('|')?'|':(body.includes('\t')?'\t':null);
+    if(sep){
+      const p=body.split(sep).map(x=>x.trim());
       it.nl=p[0]||'';it.tr=p[1]||'';
       if(p.length>=4){it.anl=p[2];it.atr=p[3];}else if(p.length===3){it.anl=p[2];}
-    }else{const s=splitTr(body);it.nl=s.nl;it.tr=s.tr;}
+    }else{let s=splitTr(body);if(!s.tr){const d=splitDash(body);if(d)s=d;}it.nl=s.nl;it.tr=s.tr;}
     if(!it.nl&&!it.tr)continue;
     cur.items.push(it);last=it;
   }
@@ -357,8 +363,10 @@ function vTopic(){
   h+=`<h2>Oyun</h2><button class="btn primary" style="width:100%" data-act="study" data-mode="game">Boşluk doldur · eşleştir · dinle ve seç</button>`;
   h+=`<h2>Cümle ekle</h2><div class="grid2"><button class="btn" data-act="import" data-id="${tp.id}">Yapıştır</button><button class="btn" data-act="edit" data-id="${tp.id}" data-iid="">Tek cümle</button></div>`;
   h+=`<div class="grid2" style="margin-top:10px"><button class="btn" data-act="copyai">Yapay zeka için kopyala</button><button class="btn" data-act="copytxt">Cümleleri kopyala</button></div>`;
+  const nfix=tp.items.filter(needsDashFix).length;
+  if(nfix)h+=`<div class="warn">${nfix} cümlede Hollandaca ve Türkçe aynı satırda birleşik görünüyor (araya tire konmuş). <div class="row" style="margin:8px 0 0"><button class="btn small primary" data-act="fixdash">Ayır</button></div></div>`;
   h+=`<h2>Cümleler</h2><div class="stack">`+(tp.items.length?tp.items.map(it=>itemHtml(it)).join(''):'<p class="meta">Bu konuda henüz cümle yok.</p>')+`</div>`;
-  h+=`<div class="row" style="margin-top:20px"><button class="btn small" data-act="rename">Konu adını değiştir</button><button class="btn small danger" data-act="deltopic">Konuyu sil</button></div>`;
+  h+=`<div class="row" style="margin-top:20px"><button class="btn small" data-act="rename">Konu adını değiştir</button><button class="btn small danger" data-act="delall">Tüm cümleleri sil</button><button class="btn small danger" data-act="deltopic">Konuyu sil</button></div>`;
   return {title:tp.name,html:h,back:()=>go({name:'home'})};
 }
 function subsBlock(tp,sel){
@@ -600,9 +608,11 @@ function act(a,el){
     case 'newsub':promptBox('Ders adı (örn. Ders 1 ya da fiil adı)','',n=>{const tp=topicById(V.tid);const s={id:uid(),name:n};subsOf(tp).push(s);save();render();});break;
     case 'editsubs':V.editSubs=!V.editSubs;render();break;
     case 'rensub':{const tp=topicById(V.tid);const s=subsOf(tp).find(x=>x.id===d.id);promptBox('Yeni ders adı',s.name,n=>{s.name=n;save();render();});break;}
-    case 'delsub':confirmBox('Bu ders silinsin mi? İçindeki cümleler silinmez, “Dersi olmayanlar”a geçer.','Dersi sil',()=>{const tp=topicById(V.tid);tp.items.forEach(i=>{if(i.sub===d.id)i.sub='';});tp.subs=tp.subs.filter(s=>s.id!==d.id);if(tp.sel)tp.sel=tp.sel.filter(x=>x!==d.id);save();render();});break;
+    case 'delsub':{const sid=d.id;modal(`<p>Bu ders silinsin mi?</p><div class="stack"><button class="btn" data-m="keep">Dersi sil, cümleler kalsın</button><button class="btn danger" data-m="all">Dersi ve içindeki cümleleri sil</button><button class="btn" data-m="no">Vazgeç</button></div>`,m=>{m.addEventListener('click',e=>{const b=e.target.closest('[data-m]');if(!b)return;m.remove();const tp=topicById(V.tid);const k=b.dataset.m;if(k==='keep'){tp.items.forEach(i=>{if(i.sub===sid)i.sub='';});}else if(k==='all'){tp.items=tp.items.filter(i=>i.sub!==sid);}else return;tp.subs=tp.subs.filter(s=>s.id!==sid);if(tp.sel)tp.sel=tp.sel.filter(x=>x!==sid);save();render();});});break;}
     case 'copytxt':copyText(exportTopicText(topicById(V.tid)));break;
     case 'rename':promptBox('Yeni ad',topicById(V.tid).name,n=>{topicById(V.tid).name=n;save();render();});break;
+    case 'fixdash':{const tp=topicById(V.tid);let n=0;for(const it of tp.items){if(!it.tr){const d=splitDash(it.nl);if(d){it.nl=d.nl;it.tr=d.tr;n++;}}if(it.anl&&!it.atr){const d=splitDash(it.anl);if(d){it.anl=d.nl;it.atr=d.tr;}}}save();render();toast(n+' cümle ayrıldı');break;}
+    case 'delall':{const tp=topicById(V.tid);confirmBox(`Bu konudaki ${tp.items.length} cümlenin tamamı silinsin mi? Konu ve dersler kalır.`,'Hepsini sil',()=>{tp.items=[];save();render();toast('Tüm cümleler silindi');});break;}
     case 'deltopic':confirmBox('Bu konu ve içindeki tüm cümleler silinsin mi?','Sil',()=>{S.topics=S.topics.filter(t=>t.id!==V.tid);save();go({name:'home'});});break;
     case 'delitem':confirmBox('Bu cümle silinsin mi?','Sil',()=>{const tp=topicById(V.tid);tp.items=tp.items.filter(i=>i.id!==d.iid);save();render();});break;
     case 'tlearn':{const it=findItem(d.iid);if(it){setLearned(it,!(it.learned&&!isDue(it)));render();}break;}
