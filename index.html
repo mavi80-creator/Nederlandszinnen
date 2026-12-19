@@ -330,6 +330,7 @@ function newItem(o){const it=Object.assign({id:uid(),nl:'',tr:'',anl:'',atr:'',s
 const subsOf=tp=>tp.subs||(tp.subs=[]);
 function selOf(tp){if(!tp.sel)return null;const ok=new Set(['',...subsOf(tp).map(s=>s.id)]);return tp.sel.filter(x=>ok.has(x));}
 function resolveSub(tp,name){if(!name)return '';let s=subsOf(tp).find(x=>x.name.toLowerCase()===name.toLowerCase());if(!s){s={id:uid(),name};tp.subs.push(s);}return s.id;}
+function defSsel(tp){const sel=selOf(tp);return(sel&&sel.length===1&&sel[0])?sel[0]:'';}
 const subName=(tp,id)=>{const s=subsOf(tp).find(x=>x.id===id);return s?s.name:'';};
 function addItems(tp,items){
   const seen=new Set(tp.items.map(i=>norm(i.nl)+'|'+norm(i.anl)));let n=0;
@@ -365,7 +366,8 @@ function vTopic(){
   h+=`<div class="grid2" style="margin-top:10px"><button class="btn" data-act="copyai">Yapay zeka için kopyala</button><button class="btn" data-act="copytxt">Cümleleri kopyala</button></div>`;
   const nfix=tp.items.filter(needsDashFix).length;
   if(nfix)h+=`<div class="warn">${nfix} cümlede Hollandaca ve Türkçe aynı satırda birleşik görünüyor (araya tire konmuş). <div class="row" style="margin:8px 0 0"><button class="btn small primary" data-act="fixdash">Ayır</button></div></div>`;
-  h+=`<h2>Cümleler</h2><div class="stack">`+(tp.items.length?tp.items.map(it=>itemHtml(it)).join(''):'<p class="meta">Bu konuda henüz cümle yok.</p>')+`</div>`;
+  const shown=sel===null?tp.items:tp.items.filter(i=>sel.includes(i.sub||''));
+  h+=`<h2>Cümleler (${shown.length})</h2>${(sel!==null&&subs.length)?'<p class="meta">Sadece yukarıda seçili derslerin cümleleri gösteriliyor. Hepsini görmek için “Hepsi”ni işaretle.</p>':''}<div class="stack">`+(shown.length?shown.map(it=>itemHtml(it)).join(''):`<p class="meta">${tp.items.length?'Seçili derslerde cümle yok.':'Bu konuda henüz cümle yok.'}</p>`)+`</div>`;
   h+=`<div class="row" style="margin-top:20px"><button class="btn small" data-act="rename">Konu adını değiştir</button><button class="btn small danger" data-act="delall">Tüm cümleleri sil</button><button class="btn small danger" data-act="deltopic">Konuyu sil</button></div>`;
   return {title:tp.name,html:h,back:()=>go({name:'home'})};
 }
@@ -579,7 +581,7 @@ function go(v){if(Q&&Q.recording)stopRec();stopAudio();freeRecs(Q);Q=null;V=v;re
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&e.target&&e.target.id==='ans'){e.preventDefault();act('w-check',e.target);}});
 document.addEventListener('change',e=>{
   const t=e.target;
-  if(t.id==='tsel'){readImportFields();TMP.tsel=t.value;TMP.ssel='';render();}
+  if(t.id==='tsel'){readImportFields();TMP.tsel=t.value;const tpx=topicById(t.value);TMP.ssel=tpx?defSsel(tpx):'';render();}
   if(t.id==='ssel'){readImportFields();render();}
   if(t.id==='rate'){S.rate=parseFloat(t.value);save();}
   if(t.id==='lrep'){Q.rep=parseInt(t.value,10);}
@@ -595,7 +597,7 @@ function act(a,el){
     case 'open':go({name:'topic',tid:d.id,filter:'new'});break;
     case 'newtopic':promptBox('Konu adı','',n=>{S.topics.push({id:uid(),name:n,items:[]});save();go({name:'topic',tid:S.topics[S.topics.length-1].id,filter:'new'});});break;
     case 'sample':{const tp={id:uid(),name:'Örnek: Tanışma',items:[]};addItems(tp,parseImport('Hoe heet je? | Adın ne? | Ik heet Anna. | Benim adım Anna.\nWaar woon je? | Nerede yaşıyorsun? | Ik woon in Utrecht. | Utrecht\'te yaşıyorum.\nHeb je kinderen? | Çocuğun var mı? | Ja, ik heb twee kinderen. | Evet, iki çocuğum var.')[0].items);S.topics.push(tp);save();render();break;}
-    case 'import':TMP={};go({name:'import',tid:d.id||null});break;
+    case 'import':{TMP={};const tp0=d.id?topicById(d.id):S.topics[0];if(tp0){TMP.tsel=tp0.id;TMP.ssel=defSsel(tp0);}go({name:'import',tid:d.id||null});break;}
     case 'backup':TMP={};go({name:'backup'});break;
     case 'filter':V.filter=d.f;render();break;
     case 'shuffle':S.shuffle=!S.shuffle;save();render();break;
@@ -647,7 +649,10 @@ function act(a,el){
         }
         n+=addItems(tp,t.items);if(!target)target=tp;
       }
-      save();const tid=target?target.id:null;TMP={};toast(n+' cümle eklendi');tid?go({name:'topic',tid,filter:'new'}):go({name:'home'});break;}
+      save();
+      if(!n){toast('Yeni cümle eklenmedi: bunlar bu konuda zaten kayıtlı.');render();return;}
+      const tid=target?target.id:null;const ss0=TMP.ssel||'';const dn=target?(ss0==='__new'?(TMP.sname||'').trim():subName(target,ss0)):'';
+      TMP={};toast(n+' cümle eklendi'+(dn?' ('+dn+')':''));tid?go({name:'topic',tid,filter:'new'}):go({name:'home'});break;}
     case 'say':speak(d.t);break;
     case 'w-check':{const ta=$('#ans');const c=Q.cards[Q.i];Q.val=ta?ta.value:Q.val;if(!Q.val.trim()){toast('Önce bir şey yaz');return;}Q.d=diffWords(c.nl,Q.val);Q.checked=true;if(Q.first[c.id]===undefined)Q.first[c.id]=Q.d.exact;render();break;}
     case 'w-hint':Q.val=($('#ans')||{}).value||'';Q.hint=true;render();break;
