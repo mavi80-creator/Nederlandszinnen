@@ -140,11 +140,24 @@ function parseImport(text){
   const out=[];let cur={name:null,items:[]};out.push(cur);let last=null;let curSub='';
   const bullet=/^\s*(?:[*•\-–]|\d+[.)])\s+/;
   const ans=/^\s*(?:cevap|antwoord|answer)\s*:\s*/i;
+  let buf=[];
+  const flush=()=>{
+    if(!buf.length)return;
+    if(buf.length===2){
+      const it={nl:buf[0],tr:buf[1],anl:'',atr:'',subName:curSub};cur.items.push(it);last=it;
+    }else{
+      for(const b of buf){const s=splitTr(b);const it={nl:s.nl,tr:s.tr,anl:'',atr:'',subName:curSub};cur.items.push(it);last=it;}
+    }
+    buf=[];
+  };
   for(const raw of lines){
-    const line=raw.trim();if(!line)continue;
+    const line=raw.trim();
+    if(!line){flush();continue;}
     let m=line.match(/^(#+)\s*(.+)$/);
-    if(m){if(m[1].length===1){cur={name:m[2].trim(),items:[]};out.push(cur);curSub='';}else{curSub=m[2].trim();}last=null;continue;}
-    if(ans.test(line)&&last){
+    if(m){flush();if(m[1].length===1){cur={name:m[2].trim(),items:[]};out.push(cur);curSub='';}else{curSub=m[2].trim();}last=null;continue;}
+    if(ans.test(line)){
+      flush();
+      if(!last)continue;
       const body=line.replace(ans,'');
       let a;
       if(body.includes('|')){const p=body.split('|').map(x=>x.trim());a={nl:p[0]||'',tr:p[1]||''};}
@@ -152,16 +165,20 @@ function parseImport(text){
       last.anl=a.nl;last.atr=a.tr;continue;
     }
     const body=line.replace(bullet,'');
-    const it={nl:'',tr:'',anl:'',atr:'',subName:curSub};
     const sep=body.includes('|')?'|':(body.includes('\t')?'\t':null);
     if(sep){
+      flush();
       const p=body.split(sep).map(x=>x.trim());
-      it.nl=p[0]||'';it.tr=p[1]||'';
+      const it={nl:p[0]||'',tr:p[1]||'',anl:'',atr:'',subName:curSub};
       if(p.length>=4){it.anl=p[2];it.atr=p[3];}else if(p.length===3){it.anl=p[2];}
-    }else{let s=splitTr(body);if(!s.tr){const d=splitDash(body);if(d)s=d;}it.nl=s.nl;it.tr=s.tr;}
-    if(!it.nl&&!it.tr)continue;
-    cur.items.push(it);last=it;
+      if(!it.nl&&!it.tr)continue;
+      cur.items.push(it);last=it;continue;
+    }
+    let s=splitTr(body);if(!s.tr){const d=splitDash(body);if(d)s=d;}
+    if(s.tr){flush();const it={nl:s.nl,tr:s.tr,anl:'',atr:'',subName:curSub};cur.items.push(it);last=it;continue;}
+    buf.push(body);
   }
+  flush();
   return out.filter(t=>t.items.length||t.name);
 }
 
@@ -234,6 +251,7 @@ function aiPromptText(tp,list){
     return `${n}. ${i.nl}${i.tr?' ('+i.tr+')':''}`;}).join('\n');
   return `Hollandaca konuşma pratiği yapmak istiyorum. Aşağıdaki "${tp.name}" cümleleriyle karşılıklı konuşalım: sen soruları Hollandaca sor, ben cevap vereyim. Hatalarımı kısaca düzelt ve doğru cümleyi göster.\n\n${body}`;
 }
+
 /* ===== Durum ve saklama ===== */
 const KEY='hollandaca-zinnen-v1';
 let storageOK=true;
@@ -368,7 +386,7 @@ function vTopic(){
   if(nfix)h+=`<div class="warn">${nfix} cümlede Hollandaca ve Türkçe aynı satırda birleşik görünüyor (araya tire konmuş). <div class="row" style="margin:8px 0 0"><button class="btn small primary" data-act="fixdash">Ayır</button></div></div>`;
   const shown=sel===null?tp.items:tp.items.filter(i=>sel.includes(i.sub||''));
   h+=`<h2>Cümleler (${shown.length})</h2>${(sel!==null&&subs.length)?'<p class="meta">Sadece yukarıda seçili derslerin cümleleri gösteriliyor. Hepsini görmek için “Hepsi”ni işaretle.</p>':''}<div class="stack">`+(shown.length?shown.map(it=>itemHtml(it)).join(''):`<p class="meta">${tp.items.length?'Seçili derslerde cümle yok.':'Bu konuda henüz cümle yok.'}</p>`)+`</div>`;
-  h+=`<div class="row" style="margin-top:20px"><button class="btn small" data-act="rename">Konu adını değiştir</button><button class="btn small danger" data-act="delall">Tüm cümleleri sil</button><button class="btn small danger" data-act="deltopic">Konuyu sil</button></div>`;
+  h+=`<div class="row" style="margin-top:20px"><button class="btn small" data-act="rename">Konu adını değiştir</button><button class="btn small danger" data-act="delall">${(sel!==null&&subs.length)?`Seçili derslerin cümlelerini sil (${shown.length})`:`Bu konunun tüm cümlelerini sil (${tp.items.length})`}</button><button class="btn small danger" data-act="deltopic">Konuyu sil</button></div>`;
   return {title:tp.name,html:h,back:()=>go({name:'home'})};
 }
 function subsBlock(tp,sel){
@@ -614,7 +632,13 @@ function act(a,el){
     case 'copytxt':copyText(exportTopicText(topicById(V.tid)));break;
     case 'rename':promptBox('Yeni ad',topicById(V.tid).name,n=>{topicById(V.tid).name=n;save();render();});break;
     case 'fixdash':{const tp=topicById(V.tid);let n=0;for(const it of tp.items){if(!it.tr){const d=splitDash(it.nl);if(d){it.nl=d.nl;it.tr=d.tr;n++;}}if(it.anl&&!it.atr){const d=splitDash(it.anl);if(d){it.anl=d.nl;it.atr=d.tr;}}}save();render();toast(n+' cümle ayrıldı');break;}
-    case 'delall':{const tp=topicById(V.tid);confirmBox(`Bu konudaki ${tp.items.length} cümlenin tamamı silinsin mi? Konu ve dersler kalır.`,'Hepsini sil',()=>{tp.items=[];save();render();toast('Tüm cümleler silindi');});break;}
+    case 'delall':{const tp=topicById(V.tid);const subs=subsOf(tp);const sel=selOf(tp);const partial=sel!==null&&subs.length;
+      const del=partial?tp.items.filter(i=>sel.includes(i.sub||'')):tp.items.slice();
+      if(!del.length){toast('Silinecek cümle yok');break;}
+      const names=partial?sel.map(id=>subName(tp,id)||'(Ders yok)').join(', '):'';
+      const keep=tp.items.length-del.length;
+      const msg=partial?`SADECE seçili derslerin cümleleri silinecek: ${names} (${del.length} cümle). Konunun diğer dersleri (${keep} cümle) ve diğer konular silinmez.`:`Bu konudaki ${del.length} cümlenin tamamı silinecek. Diğer konulara dokunulmaz.`;
+      confirmBox(msg,'Devam',()=>{confirmBox(`Son uyarı: ${del.length} cümle silinecek ve geri alınamaz. Silmeden önce yedek aldın mı?`,`${del.length} cümleyi sil`,()=>{const ids=new Set(del.map(i=>i.id));tp.items=tp.items.filter(i=>!ids.has(i.id));save();render();toast(`${del.length} cümle silindi`);});});break;}
     case 'deltopic':confirmBox('Bu konu ve içindeki tüm cümleler silinsin mi?','Sil',()=>{S.topics=S.topics.filter(t=>t.id!==V.tid);save();go({name:'home'});});break;
     case 'delitem':confirmBox('Bu cümle silinsin mi?','Sil',()=>{const tp=topicById(V.tid);tp.items=tp.items.filter(i=>i.id!==d.iid);save();render();});break;
     case 'tlearn':{const it=findItem(d.iid);if(it){setLearned(it,!(it.learned&&!isDue(it)));render();}break;}
@@ -695,4 +719,5 @@ function act(a,el){
 /* Ana ekran simgesi */
 try{const c=document.createElement('canvas');c.width=c.height=180;const x=c.getContext('2d');x.fillStyle='#101a33';x.fillRect(0,0,180,180);x.fillStyle='#ff8a4c';x.font='bold 84px system-ui,sans-serif';x.textAlign='center';x.textBaseline='middle';x.fillText('NL',90,96);const l=document.createElement('link');l.rel='apple-touch-icon';l.href=c.toDataURL('image/png');document.head.appendChild(l);}catch(e){}
 render();
+
 </script></body></html>
